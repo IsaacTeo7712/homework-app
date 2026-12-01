@@ -1,18 +1,22 @@
-// All the app's data in one place: your own items, Teams items from the feed,
-// ticks, removed items, confirmed dates and reminder choices.
+// All the app's data: your own items, Teams items, ticks, removed items,
+// confirmed dates and reminder choices. Stored in your Supabase account
+// (so phone and laptop stay in sync) and cached on the device for offline use.
 
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'models.dart';
 import 'reminders.dart';
 
-// Set at build time for the iPhone app (kept out of the public code).
-// The web version has none built in: it's connected once with a personal link.
-const builtInFeedUrl = String.fromEnvironment('FEED_URL');
+const supabaseUrl = 'https://rpgsbsxfhsahouhfbgte.supabase.co';
+// Publishable key: safe to ship in the app. Row-level security limits each account to its own rows.
+const supabaseKey = 'sb_publishable_-lEimAgSkSjAS2FINMBtTw_2q_9BDvN';
+const webAppUrl = 'https://isaacteo7712.github.io/homework-app/';
+
+SupabaseClient get db => Supabase.instance.client;
 
 const _months = [
   'January', 'February', 'March', 'April', 'May', 'June', 'July',
@@ -87,86 +91,116 @@ class AppData extends ChangeNotifier {
   DateTime? syncedAt;
   bool syncing = false;
   String? error;
+  int _localStamp = 0; // when this device last changed your data (ms since epoch)
 
-  String _feedUrl = builtInFeedUrl;
-  bool get feedUrlSet => _feedUrl.isNotEmpty;
+  String? get email => db.auth.currentUser?.email;
 
-  Future<void> setFeedUrl(String url) async {
-    _feedUrl = url.trim();
-    await _p?.setString('feedUrl', _feedUrl);
-    teams = [];
-    syncedAt = null;
-    notifyListeners();
-    await sync();
+  List<Item> _decodeList(dynamic list, {bool fromTeams = false}) {
+    if (list is! List) return [];
+    return list
+        .whereType<Map>()
+        .map((m) => Item.fromJson(Map<String, dynamic>.from(m), fromTeams: fromTeams))
+        .whereType<Item>()
+        .toList();
   }
 
-  List<Item> _decode(String? raw, {bool fromTeams = false}) {
-    if (raw == null || raw.isEmpty) return [];
-    try {
-      final data = jsonDecode(raw);
-      final list = data is Map ? (data['items'] ?? []) : data;
-      return (list as List)
-          .whereType<Map>()
-          .map((m) => Item.fromJson(Map<String, dynamic>.from(m), fromTeams: fromTeams))
-          .whereType<Item>()
-          .toList();
-    } catch (_) {
-      return [];
-    }
+  Map<String, dynamic> _stateJson() => {
+        'mine': mine.map((e) => e.toJson()).toList(),
+        'done': done.toList(),
+        'hidden': hidden.toList(),
+        'confirmed': confirmed.toList(),
+        'reminders': reminderChoices,
+        'stamp': _localStamp,
+      };
+
+  void _applyState(Map<String, dynamic> s) {
+    mine = _decodeList(s['mine']);
+    done = ((s['done'] as List?) ?? []).map((e) => e.toString()).toSet();
+    hidden = ((s['hidden'] as List?) ?? []).map((e) => e.toString()).toSet();
+    confirmed = ((s['confirmed'] as List?) ?? []).map((e) => e.toString()).toSet();
+    final r = s['reminders'];
+    reminderChoices = r is Map
+        ? r.map((k, v) => MapEntry(k.toString(), ((v as List?) ?? []).map((e) => e.toString()).toList()))
+        : {};
+    _localStamp = (s['stamp'] is int) ? s['stamp'] as int : 0;
   }
 
   Future<void> load() async {
     await Reminders.init();
     final p = await SharedPreferences.getInstance();
     _p = p;
-    if (_feedUrl.isEmpty) _feedUrl = p.getString('feedUrl') ?? '';
-    if (kIsWeb) {
-      final link = Uri.base.queryParameters['feed'];
-      if (link != null && link.startsWith('https://')) {
-        _feedUrl = link;
-        await p.setString('feedUrl', link);
-      }
-    }
-    mine = _decode(p.getString('mine'));
-    teams = _decode(p.getString('teamsFeed'), fromTeams: true);
-    done = (p.getStringList('done') ?? []).toSet();
-    hidden = (p.getStringList('hidden') ?? []).toSet();
-    confirmed = (p.getStringList('confirmed') ?? []).toSet();
     try {
-      final raw = p.getString('reminders');
-      if (raw != null) {
-        final m = jsonDecode(raw) as Map<String, dynamic>;
-        reminderChoices = m.map((k, v) => MapEntry(k, (v as List).map((e) => e.toString()).toList()));
-      }
+      final raw = p.getString('state');
+      if (raw != null) _applyState(jsonDecode(raw) as Map<String, dynamic>);
+      final t = p.getString('teamsCache');
+      if (t != null) teams = _decodeList(jsonDecode(t), fromTeams: true);
     } catch (_) {}
     final at = p.getInt('syncedAt');
     if (at != null) syncedAt = DateTime.fromMillisecondsSinceEpoch(at);
-    _changed();
+    _changed(push: false);
     await sync();
   }
 
+  /// Gets Teams deadlines and your saved data from your account.
   Future<void> sync() async {
-    if (_feedUrl.isEmpty || syncing) return;
+    final user = db.auth.currentUser;
+    if (user == null || syncing) return;
     syncing = true;
     error = null;
     notifyListeners();
     try {
-      final sep = _feedUrl.contains('?') ? '&' : '?';
-      final uri = Uri.parse('$_feedUrl${sep}t=${DateTime.now().millisecondsSinceEpoch}');
-      final res = await http.get(uri).timeout(const Duration(seconds: 20));
-      if (res.statusCode == 200) {
-        teams = _decode(res.body, fromTeams: true);
-        syncedAt = DateTime.now();
-        await _p?.setString('teamsFeed', res.body);
-        await _p?.setInt('syncedAt', syncedAt!.millisecondsSinceEpoch);
-      } else {
-        error = "Couldn't get new Teams homework (error ${res.statusCode}).";
+      final rows = await db.from('teams_items').select('data');
+      final list = (rows as List).map((r) => (r as Map)['data']).toList();
+      teams = _decodeList(list, fromTeams: true);
+      await _p?.setString('teamsCache', jsonEncode(list));
+
+      final row = await db.from('user_state').select('state').maybeSingle();
+      final server = row == null ? null : Map<String, dynamic>.from(row['state'] as Map);
+      final serverStamp = (server?['stamp'] is int) ? server!['stamp'] as int : 0;
+      if (server != null && serverStamp > _localStamp) {
+        _applyState(server); // another device changed something more recently
+        await _p?.setString('state', jsonEncode(_stateJson()));
+      } else if (_localStamp > serverStamp) {
+        await _push();
       }
+      syncedAt = DateTime.now();
+      await _p?.setInt('syncedAt', syncedAt!.millisecondsSinceEpoch);
     } catch (_) {
-      error = "No internet connection. Showing what's saved on this phone.";
+      error = "Couldn't reach your account. Showing what's saved on this device.";
     }
     syncing = false;
-    _changed();
+    _changed(push: false);
+  }
+
+  Future<void> _push() async {
+    final user = db.auth.currentUser;
+    if (user == null) return;
+    try {
+      await db.from('user_state').upsert({
+        'user_id': user.id,
+        'state': _stateJson(),
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+      });
+    } catch (_) {
+      error = "Couldn't save to your account. It's saved on this device and will sync later.";
+      notifyListeners();
+    }
+  }
+
+  /// Wipes this device's copy when you sign out, so the next person doesn't see your homework.
+  Future<void> clearLocal() async {
+    mine = [];
+    teams = [];
+    done = {};
+    hidden = {};
+    confirmed = {};
+    reminderChoices = {};
+    syncedAt = null;
+    _localStamp = 0;
+    await _p?.remove('state');
+    await _p?.remove('teamsCache');
+    await _p?.remove('syncedAt');
+    _changed(push: false);
   }
 
   /// Called every minute so the time-left bars stay current.
@@ -210,7 +244,6 @@ class AppData extends ChangeNotifier {
 
   Future<void> toggleDone(Item it) async {
     if (!done.remove(it.id)) done.add(it.id);
-    await _p?.setStringList('done', done.toList());
     _changed();
   }
 
@@ -221,17 +254,16 @@ class AppData extends ChangeNotifier {
       mine.removeWhere((m) => m.id == it.id);
     }
     done.remove(it.id);
-    await _saveAll();
+    _changed();
   }
 
   Future<void> restore(Item it) async {
     hidden.remove(it.id);
-    await _saveAll();
+    _changed();
   }
 
   Future<void> confirm(Item it) async {
     confirmed.add(it.id);
-    await _p?.setStringList('confirmed', confirmed.toList());
     _changed();
   }
 
@@ -245,7 +277,7 @@ class AppData extends ChangeNotifier {
     }
     mine.removeWhere((m) => m.id == result.id);
     mine.add(result);
-    await _saveAll();
+    _changed();
   }
 
   List<String> remindersFor(Item it) => reminderChoices[it.id] ?? defaultReminders;
@@ -255,19 +287,16 @@ class AppData extends ChangeNotifier {
     list.remove(key);
     if (on) list.add(key);
     reminderChoices[it.id] = list;
-    await _p?.setString('reminders', jsonEncode(reminderChoices));
     _changed();
   }
 
-  Future<void> _saveAll() async {
-    await _p?.setString('mine', jsonEncode(mine.map((e) => e.toJson()).toList()));
-    await _p?.setStringList('hidden', hidden.toList());
-    await _p?.setStringList('done', done.toList());
-    await _p?.setString('reminders', jsonEncode(reminderChoices));
-    _changed();
-  }
-
-  void _changed() {
+  /// Saves on this device and to your account (unless [push] is false), then reschedules alerts.
+  void _changed({bool push = true}) {
+    if (push) {
+      _localStamp = DateTime.now().millisecondsSinceEpoch;
+      _p?.setString('state', jsonEncode(_stateJson()));
+      _push();
+    }
     notifyListeners();
     _scheduleReminders();
   }

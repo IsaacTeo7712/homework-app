@@ -1,6 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import 'auth.dart';
 
 import 'data.dart';
 import 'detail.dart';
@@ -8,7 +11,11 @@ import 'editor.dart';
 import 'models.dart';
 import 'ui.dart';
 
-void main() => runApp(const HomeworkApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Supabase.initialize(url: supabaseUrl, anonKey: supabaseKey);
+  runApp(const HomeworkApp());
+}
 
 class HomeworkApp extends StatelessWidget {
   const HomeworkApp({super.key});
@@ -32,7 +39,24 @@ class HomeworkApp extends StatelessWidget {
           indicatorColor: cAccentSoft,
         ),
       ),
-      home: const HomeShell(),
+      home: const AuthGate(),
+    );
+  }
+}
+
+/// Shows the sign-in screen until you're signed in, then your homework.
+class AuthGate extends StatelessWidget {
+  const AuthGate({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<AuthState>(
+      stream: db.auth.onAuthStateChange,
+      builder: (context, _) {
+        final user = db.auth.currentUser;
+        if (user == null) return const SignInPage();
+        return HomeShell(key: ValueKey(user.id));
+      },
     );
   }
 }
@@ -205,9 +229,7 @@ class TodayPage extends StatelessWidget {
       PageHeader(
         kicker: longDay(now),
         title: 'Today',
-        action: data.feedUrlSet
-            ? SyncButton(syncing: data.syncing, onPressed: data.sync)
-            : null,
+        action: SyncButton(syncing: data.syncing, onPressed: data.sync),
       ),
       if (data.error != null) ErrorNote(text: data.error!, onRetry: data.sync),
       if (data.checkCount > 0)
@@ -475,11 +497,9 @@ class FoundPage extends StatelessWidget {
     final removed = data.removedTeams;
     final synced = data.syncedAt;
     final fresh = synced != null && DateTime.now().difference(synced) < const Duration(hours: 2);
-    final status = !data.feedUrlSet
-        ? 'Teams not connected yet'
-        : synced == null
-            ? 'Not checked yet'
-            : 'Teams checked ${dayDiff(synced, DateTime.now()) == 0 ? fmtTime(synced) : fmtDay(synced)}';
+    final status = synced == null
+        ? 'Not updated yet'
+        : 'Updated ${dayDiff(synced, DateTime.now()) == 0 ? fmtTime(synced) : fmtDay(synced)}';
 
     return SafeArea(
       bottom: false,
@@ -502,11 +522,7 @@ class FoundPage extends StatelessWidget {
                   Dot(color: fresh ? cGood : cActivity, size: 8),
                   const SizedBox(width: 10),
                   Expanded(child: Text(status, style: const TextStyle(fontSize: 13, color: cInk))),
-                  if (data.feedUrlSet) SyncButton(syncing: data.syncing, onPressed: data.sync, small: true),
-                  TextButton(
-                    onPressed: () => _askFeedLink(context, data),
-                    child: Text(data.feedUrlSet ? 'Change' : 'Connect'),
-                  ),
+                  SyncButton(syncing: data.syncing, onPressed: data.sync, small: true),
                 ],
               ),
             ),
@@ -538,6 +554,24 @@ class FoundPage extends StatelessWidget {
                   ),
                 ),
               ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 12, 0),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text('Signed in as ${data.email ?? ''}',
+                        style: const TextStyle(fontSize: 13, color: cMuted)),
+                  ),
+                  TextButton(
+                    onPressed: () async {
+                      await data.clearLocal();
+                      await db.auth.signOut();
+                    },
+                    child: const Text('Sign out'),
+                  ),
+                ],
+              ),
+            ),
             const SizedBox(height: 40),
           ],
         ),
@@ -631,27 +665,3 @@ class _FoundCard extends StatelessWidget {
   }
 }
 
-Future<void> _askFeedLink(BuildContext context, AppData data) async {
-  final controller = TextEditingController();
-  final link = await showDialog<String>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      title: const Text('Connect Teams deadlines'),
-      content: TextField(
-        controller: controller,
-        autofocus: true,
-        keyboardType: TextInputType.url,
-        decoration: const InputDecoration(
-          labelText: 'Your private feed link',
-          hintText: 'https://gist.githubusercontent.com/...',
-          border: OutlineInputBorder(),
-        ),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Cancel')),
-        TextButton(onPressed: () => Navigator.of(ctx).pop(controller.text), child: const Text('Connect')),
-      ],
-    ),
-  );
-  if (link != null && link.trim().startsWith('https://')) await data.setFeedUrl(link);
-}
