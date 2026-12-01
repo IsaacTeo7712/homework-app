@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -67,6 +68,25 @@ class _SignInPageState extends State<SignInPage> {
     if (mounted) setState(() => _busy = false);
   }
 
+  Future<void> _google() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+      _info = null;
+    });
+    try {
+      // Opens Google's sign-in page; you come back here signed in.
+      await db.auth.signInWithOAuth(OAuthProvider.google, redirectTo: kIsWeb ? webAppUrl : null);
+    } on AuthException catch (e) {
+      _error = e.message.toLowerCase().contains('not enabled')
+          ? 'Sign in with Google isn\'t switched on yet.'
+          : e.message;
+    } catch (_) {
+      _error = 'Couldn\'t open Google sign-in. Try again.';
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
   Future<void> _forgot() async {
     final email = _email.text.trim();
     if (!email.contains('@')) {
@@ -105,6 +125,31 @@ class _SignInPageState extends State<SignInPage> {
                   style: const TextStyle(fontSize: 15, height: 1.4, color: cMuted),
                 ),
                 const SizedBox(height: 24),
+                if (kIsWeb) ...[
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(52),
+                      backgroundColor: Colors.white,
+                      foregroundColor: cInk,
+                    ),
+                    onPressed: _busy ? null : _google,
+                    icon: const Text('G', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: cAccent)),
+                    label: const Text('Continue with Google'),
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 16),
+                    child: Row(
+                      children: [
+                        Expanded(child: Divider()),
+                        Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 10),
+                          child: Text('or use email', style: TextStyle(fontSize: 13, color: cMuted)),
+                        ),
+                        Expanded(child: Divider()),
+                      ],
+                    ),
+                  ),
+                ],
                 AutofillGroup(
                   child: Column(
                     children: [
