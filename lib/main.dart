@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'auth.dart';
+import 'connect.dart';
 
 import 'data.dart';
 import 'detail.dart';
@@ -512,6 +513,31 @@ class FoundPage extends StatelessWidget {
               title: 'Found',
               subtitle:
                   'Deadlines Claude finds in your Teams messages are added for you. Anything with an unclear date is marked so you can check it.',
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+              child: Material(
+                color: cAccentSoft,
+                borderRadius: BorderRadius.circular(14),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ConnectPage())),
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+                    child: Row(
+                      children: [
+                        Icon(Icons.forward_to_inbox, size: 20, color: cAccentDark),
+                        SizedBox(width: 10),
+                        Expanded(
+                          child: Text('Connect your Teams: get your private forwarding address',
+                              style: TextStyle(color: cAccentDark, fontWeight: FontWeight.w600, fontSize: 14)),
+                        ),
+                        Icon(Icons.chevron_right, color: cAccentDark),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ),
             Container(
               margin: const EdgeInsets.fromLTRB(20, 4, 20, 12),
