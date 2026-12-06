@@ -84,6 +84,7 @@ class AppData extends ChangeNotifier {
   SharedPreferences? _p;
   List<Item> mine = [];
   List<Item> teams = [];
+  List<Item> groupItems = []; // meetups from your groups
   Set<String> done = {};
   Set<String> hidden = {}; // Teams items you removed
   Set<String> confirmed = {}; // Teams items whose unclear date you said is right
@@ -154,6 +155,23 @@ class AppData extends ChangeNotifier {
       teams = _decodeList(list, fromTeams: true);
       await _p?.setString('teamsCache', jsonEncode(list));
 
+      try {
+        final g = await db.from('group_events').select('id,title,day,time,groups(name)');
+        groupItems = _decodeList((g as List).map((r) {
+          final m = Map<String, dynamic>.from(r as Map);
+          final grp = m['groups'];
+          return {
+            'id': 'grp-${m['id']}',
+            'kind': 'event',
+            'title': m['title'],
+            'subject': grp is Map ? (grp['name'] ?? 'Group') : 'Group',
+            'start': m['day'],
+            'time': m['time'] ?? '',
+            'note': 'Group meetup',
+          };
+        }).toList());
+      } catch (_) {}
+
       final row = await db.from('user_state').select('state').maybeSingle();
       final server = row == null ? null : Map<String, dynamic>.from(row['state'] as Map);
       final serverStamp = (server?['stamp'] is int) ? server!['stamp'] as int : 0;
@@ -191,6 +209,7 @@ class AppData extends ChangeNotifier {
   Future<void> clearLocal() async {
     mine = [];
     teams = [];
+    groupItems = [];
     done = {};
     hidden = {};
     confirmed = {};
@@ -207,7 +226,11 @@ class AppData extends ChangeNotifier {
   void tick() => notifyListeners();
 
   List<Item> get all {
-    final list = [...teams.where((t) => !hidden.contains(t.id)), ...mine];
+    final list = [
+      ...teams.where((t) => !hidden.contains(t.id)),
+      ...groupItems.where((t) => !hidden.contains(t.id)),
+      ...mine,
+    ];
     list.sort((a, b) => a.start.compareTo(b.start));
     return list;
   }
@@ -248,7 +271,7 @@ class AppData extends ChangeNotifier {
   }
 
   Future<void> remove(Item it) async {
-    if (it.fromTeams) {
+    if (it.fromTeams || it.id.startsWith('grp-')) {
       hidden.add(it.id);
     } else {
       mine.removeWhere((m) => m.id == it.id);
@@ -269,7 +292,7 @@ class AppData extends ChangeNotifier {
 
   /// Saves the editor's result. Editing a Teams item keeps your version and hides the original.
   Future<void> upsert(Item? existing, Item result) async {
-    if (existing != null && existing.fromTeams) {
+    if (existing != null && (existing.fromTeams || existing.id.startsWith('grp-'))) {
       hidden.add(existing.id);
       if (done.remove(existing.id)) done.add(result.id);
       final r = reminderChoices.remove(existing.id);

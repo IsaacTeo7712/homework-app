@@ -9,6 +9,7 @@ import 'connect.dart';
 import 'data.dart';
 import 'detail.dart';
 import 'editor.dart';
+import 'groups.dart';
 import 'models.dart';
 import 'ui.dart';
 
@@ -130,9 +131,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                 onDayChanged: (d) => _calendarDay = d,
               ),
               FoundPage(data: data, onOpen: _open),
+              GroupsPage(data: data),
             ],
           ),
-          floatingActionButton: _tab == 2
+          floatingActionButton: _tab >= 2
               ? null
               : FloatingActionButton.extended(
                   onPressed: _add,
@@ -169,6 +171,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
                   child: const Icon(Icons.mark_chat_unread),
                 ),
                 label: 'Found',
+              ),
+              const NavigationDestination(
+                icon: Icon(Icons.groups_outlined),
+                selectedIcon: Icon(Icons.groups),
+                label: 'Groups',
               ),
             ],
           ),
@@ -465,7 +472,7 @@ class _CalendarPageState extends State<CalendarPage> {
                     SizedBox(width: 16),
                     Dot(color: cActivity, size: 8, square: true),
                     SizedBox(width: 6),
-                    Text('School activity', style: TextStyle(fontSize: 12, color: cMuted)),
+                    Text('Activity or meetup', style: TextStyle(fontSize: 12, color: cMuted)),
                   ],
                 ),
               ],
